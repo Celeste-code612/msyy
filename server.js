@@ -6,7 +6,7 @@ const multer = require('multer');
 const initSqlJs = require('sql.js');
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
 // ===== 数据库 =====
 const DB_PATH = path.join(__dirname, 'data.db');
