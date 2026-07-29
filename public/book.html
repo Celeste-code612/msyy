@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>预约面试时间</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .optgroup-label { font-weight: 600; color: #1E293B; background: #F8FAFC; font-size: 13px; }
+    .time-tag.disabled { opacity: .35; cursor: not-allowed; background: #F1F5F9; border-color: #E2E8F0; }
+    .time-tag.disabled:hover { transform: none; border-color: #E2E8F0; background: #F1F5F9; }
+    .time-tag.taken { opacity: .35; cursor: not-allowed; background: #FEF2F2; border-color: #FECACA; }
+    .time-tag.taken:hover { transform: none; border-color: #FECACA; background: #FEF2F2; }
+    .taken-hint { font-size: 12px; color: #EF4444; margin-top: 4px; display: none; }
+    .field select { width: 100%; padding: 10px 14px; border: 1.5px solid #E2E8F0; border-radius: 10px; font-size: 14px; outline: none; font-family: inherit; background: #fff; appearance: auto; }
+    .field select:focus { border-color: #3B82F6; box-shadow: 0 0 0 3px rgba(59,130,246,.1); }
+
+    /* ===== 日历组件 ===== */
+    .cal-nav {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .cal-nav-btn {
+      background: none; border: 1.5px solid #E2E8F0; border-radius: 8px;
+      padding: 6px 14px; font-size: 16px; cursor: pointer;
+      transition: all .15s; font-family: inherit; color: #475569;
+    }
+    .cal-nav-btn:hover { border-color: #3B82F6; color: #3B82F6; background: #EFF6FF; }
+    .cal-nav-btn:disabled { opacity: .3; cursor: not-allowed; }
+    .cal-nav-btn:disabled:hover { border-color: #E2E8F0; color: #475569; background: none; }
+    .cal-nav-title { font-size: 16px; font-weight: 600; color: #1E293B; }
+    .cal-grid {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 4px;
+    }
+    .cal-weekday {
+      text-align: center; font-size: 12px; font-weight: 500;
+      color: #94A3B8; padding: 6px 0;
+    }
+    .cal-day {
+      aspect-ratio: 1;
+      display: flex; align-items: center; justify-content: center;
+      border-radius: 10px;
+      font-size: 14px; font-weight: 500;
+      cursor: pointer;
+      transition: all .15s;
+      border: 1.5px solid transparent;
+      color: #1E293B;
+      background: #fff;
+    }
+    .cal-day:hover { border-color: #3B82F6; background: #EFF6FF; }
+    .cal-day.cal-day-empty { cursor: default; background: none; }
+    .cal-day.cal-day-active {
+      border-color: #3B82F6; background: #3B82F6; color: #fff;
+      box-shadow: 0 4px 12px rgba(59,130,246,.25);
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="card-book" id="app">
+      <div class="loading">加载中...</div>
+    </div>
+  </div>
+
+  <script>
+    const token = new URLSearchParams(location.search).get('token');
+    if (!token) {
+      document.getElementById('app').innerHTML = '<div class="loading" style="color:#EF4444">🔗 链接无效</div>';
+    } else {
+      loadPage();
+    }
+
+    function generateTimeSlots() {
+      const slots = [];
+      for (let h = 14; h < 22; h++) {
+        for (let m = 0; m < 60; m += 10) {
+          const start = String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0');
+          const endM = m + 10;
+          const endH = h + (endM >= 60 ? 1 : 0);
+          const endMin = endM >= 60 ? 0 : endM;
+          slots.push(start + '-' + String(endH).padStart(2,'0') + ':' + String(endMin).padStart(2,'0'));
+        }
+      }
+      return slots;
+    }
+    const TIME_SLOTS = generateTimeSlots();
+    let selectedDate = null;
+    let selectedTime = null;
+    let positionsData = {};
+    let bookedSlots = [];
+
+    // 日历状态
+    let calYear = 0;
+    let calMonth = 0;
+
+    // ===== localStorage =====
+    const STORAGE_KEY = 'bk_' + token;
+    function loadDraft() { try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch(e) { return {}; } }
+    function saveDraft(f) { try { const d = loadDraft(); Object.assign(d, f); localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch(e) {} }
+    function clearDraft() { try { localStorage.removeItem(STORAGE_KEY); } catch(e) {} }
+
+    // ===== 加载页面 =====
+    async function loadPage() {
+      try {
+        const [r, posRes] = await Promise.all([
+          fetch('/api/booking/' + token),
+          fetch('/api/positions')
+        ]);
+        if (!r.ok) throw new Error('链接无效');
+        const data = await r.json();
+        positionsData = await posRes.json();
+        render(data);
+      } catch (e) {
+        document.getElementById('app').innerHTML =
+          `<div class="loading" style="color:#EF4444">${e.message || '加载失败'}</div>`;
+      }
+    }
+
+    // ===== 已预约时间段（冲突检测） =====
+    async function fetchBookedSlots(date, position) {
+      if (!date || !position) { bookedSlots = []; return; }
+      try {
+        const r = await fetch('/api/booked-slots?date=' + encodeURIComponent(date) + '&position=' + encodeURIComponent(position));
+        if (r.ok) { bookedSlots = await r.json(); }
+      } catch(e) { bookedSlots = []; }
+    }
+
+    function isSlotTaken(date, time) {
+      return bookedSlots.some(b => b.time_slot === time && b.date === date);
+    }
+
+    // ===== 渲染日历 =====
+    function renderCalendar(today, draft) {
+      const now = new Date();
+      if (!calYear) { calYear = now.getFullYear(); calMonth = now.getMonth(); }
+      // 如果草稿有日期，日历翻到对应月
+      if (draft.date && !calYear) {
+        const dd = new Date(draft.date);
+        calYear = dd.getFullYear(); calMonth = dd.getMonth();
+      }
+
+      const monthNames = ['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
+      const weekdays = ['日','一','二','三','四','五','六'];
+
+      const firstDay = new Date(calYear, calMonth, 1);
+      const lastDay = new Date(calYear, calMonth + 1, 0);
+      const startDayOfWeek = firstDay.getDay();
+      const daysInMonth = lastDay.getDate();
+
+      // 判断是否禁用翻上个月
+      const isFirstMonth = calYear === now.getFullYear() && calMonth === now.getMonth();
+
+      let html = '<div class="cal-nav">';
+      html += `<button class="cal-nav-btn" onclick="prevMonth()" ${isFirstMonth ? 'disabled' : ''}>‹</button>`;
+      html += `<span class="cal-nav-title">${calYear}年 ${monthNames[calMonth]}</span>`;
+      html += `<button class="cal-nav-btn" onclick="nextMonth()">›</button>`;
+      html += '</div>';
+
+      html += '<div class="cal-grid">';
+      weekdays.forEach(w => { html += `<div class="cal-weekday">${w}</div>`; });
+
+      // 空白格
+      for (let i = 0; i < startDayOfWeek; i++) {
+        html += '<div class="cal-day cal-day-empty"></div>';
+      }
+
+      // 日期格
+      const todayStr = now.getFullYear() + '-' +
+        String(now.getMonth()+1).padStart(2,'0') + '-' +
+        String(now.getDate()).padStart(2,'0');
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dateStr = calYear + '-' +
+          String(calMonth+1).padStart(2,'0') + '-' +
+          String(d).padStart(2,'0');
+        const dow = new Date(calYear, calMonth, d).getDay();
+        const isWeekend = dow === 0 || dow === 6;
+        const isPast = dateStr < todayStr;
+        const isToday = dateStr === todayStr;
+        const isActive = draft.date === dateStr;
+        const isDisabled = isWeekend || isPast;
+
+        let cls = 'cal-day';
+        if (isActive) cls += ' cal-day-active';
+
+        html += `<div class="${cls}" data-date="${dateStr}"
+          onclick="${isDisabled ? '' : "pickDateFromCal('" + dateStr + "')"}">
+          ${d}
+        </div>`;
+      }
+
+      html += '</div>';
+      return html;
+    }
+
+    // ===== 渲染 =====
+    function render(data) {
+      const { meeting_link, status, candidate_name, my_booking } = data;
+
+      if (status === 'booked' || status === 'completed') {
+        document.getElementById('app').innerHTML = `
+          <div class="done">
+            <div class="done-icon">✅</div>
+            <h2>预约成功！</h2>
+            <p class="done-info">${candidate_name || ''}</p>
+            <p class="done-time">${my_booking?.date || ''} ${my_booking?.time_slot || ''}</p>
+            ${meeting_link ?
+              `<div class="meeting-info">💻 会议号：${meeting_link}</div>` :
+              '<p class="meeting-hint">会议号将在面试前由 HR 告知</p>'}
+            ${status === 'completed' ? '<p class="meeting-hint" style="margin-top:12px">该面试已完成</p>' : ''}
+          </div>
+        `;
+        return;
+      }
+
+      const now = new Date();
+      const draft = loadDraft();
+
+      // 岗位选择
+      let posHtml = '<select id="f-position" onchange="onPositionChange()">';
+      posHtml += '<option value="">请选择应聘岗位</option>';
+      for (const [group, positions] of Object.entries(positionsData)) {
+        posHtml += `<optgroup class="optgroup-label" label="${group}">`;
+        positions.forEach(p => {
+          const sel = draft.position === p ? ' selected' : '';
+          posHtml += `<option value="${p}"${sel}>${p}</option>`;
+        });
+        posHtml += '</optgroup>';
+      }
+      posHtml += '</select>';
+
+      // 日历
+      if (draft.date) selectedDate = draft.date;
+      const calHtml = renderCalendar(now, draft);
+
+      // 时间
+      let timeHtml = '';
+      TIME_SLOTS.forEach(t => {
+        const isActive = draft.time_slot === t ? ' active' : '';
+        timeHtml += `<div class="time-tag${isActive}" data-time="${t}" onclick="pickTime(this,'${t}')">${t}</div>`;
+      });
+      if (draft.time_slot) selectedTime = draft.time_slot;
+
+      document.getElementById('app').innerHTML = `
+        <div class="form-header">
+          <div class="form-icon">📋</div>
+          <h2>面试预约</h2>
+          <p class="form-pos">欢迎预约面试，请填写以下信息</p>
+        </div>
+
+        <div class="form-section">
+          <div class="section-title">基本信息</div>
+          <div class="form-row">
+            <div class="field">
+              <label>姓名 <span class="required">*</span></label>
+              <input id="f-name" placeholder="请输入姓名" value="${draft.name || ''}">
+            </div>
+            <div class="field">
+              <label>手机号</label>
+              <input id="f-phone" placeholder="选填，方便联系" type="tel" value="${draft.phone || ''}">
+            </div>
+          </div>
+          <div class="field" style="grid-column:1/-1">
+            <label>应聘岗位 <span class="required">*</span></label>
+            ${posHtml}
+            <div id="taken-hint" class="taken-hint">⚠️ 部分时间段已被同组应聘者预约，灰色为不可选</div>
+          </div>
+        </div>
+
+        <div class="form-section">
+          <div class="section-title">上传简历</div>
+          <div class="upload-area" id="upload-area" onclick="document.getElementById('resume-input').click()">
+            <div class="upload-hint">
+              <span class="upload-icon">📄</span>
+              <span>点击上传简历（PDF/Word/图片，≤20MB）</span>
+            </div>
+            <input type="file" id="resume-input" accept=".pdf,.doc,.docx,.jpg,.png" hidden>
+          </div>
+          <div id="file-name" style="display:none;margin-top:8px;font-size:13px;color:#059669">✅ <span id="fname-text"></span></div>
+        </div>
+
+        <div class="form-section">
+          <div class="section-title">选择面试日期 <span class="required">*</span></div>
+          <div id="calendar-container">${calHtml}</div>
+        </div>
+
+        <div class="form-section">
+          <div class="section-title" id="time-section-title">
+            选择面试时间 <span class="required">*</span>
+            <span id="loading-slots" style="font-size:12px;color:#94A3B8;font-weight:normal;margin-left:8px"></span>
+          </div>
+          <div class="time-grid" id="time-grid">${timeHtml}</div>
+        </div>
+
+        <div class="form-footer">
+          <div class="selected-info" id="selected-info">请填写信息并选择日期和时间</div>
+          <button class="btn-submit" id="submit-btn" onclick="submitForm()" disabled>确认预约</button>
+        </div>
+        <div id="form-error" class="form-error"></div>
+        ${meeting_link ? `<div class="meeting-info" style="margin-top:16px">💻 会议号：${meeting_link}</div>` : ''}
+      `;
+
+      // 事件绑定
+      document.getElementById('resume-input').onchange = function() {
+        const el = document.getElementById('file-name');
+        if (this.files && this.files[0]) {
+          el.style.display = 'block';
+          document.getElementById('fname-text').textContent = this.files[0].name;
+        } else {
+          el.style.display = 'none';
+        }
+      };
+      document.getElementById('f-name').addEventListener('input', function() {
+        saveDraft({ name: this.value });
+        updateUI();
+      });
+      document.getElementById('f-phone').addEventListener('input', function() {
+        saveDraft({ phone: this.value });
+      });
+
+      // 如果草稿有岗位，刷新冲突
+      if (draft.position && draft.date) {
+        refreshBookedSlots(draft.date, draft.position).then(() => updateUI());
+      } else {
+        updateUI();
+      }
+    }
+
+    // ===== 日历翻页 =====
+    function prevMonth() {
+      const now = new Date();
+      if (calYear === now.getFullYear() && calMonth === now.getMonth()) return;
+      calMonth--;
+      if (calMonth < 0) { calMonth = 11; calYear--; }
+      // 清除选中的日期（翻月后原来的日期不存在了）
+      selectedDate = null;
+      saveDraft({ date: '' });
+      document.getElementById('calendar-container').innerHTML = renderCalendar(new Date(), loadDraft());
+      document.querySelectorAll('.time-grid .time-tag').forEach(t => t.classList.remove('active'));
+      selectedTime = null;
+      updateUI();
+    }
+
+    function nextMonth() {
+      calMonth++;
+      if (calMonth > 11) { calMonth = 0; calYear++; }
+      selectedDate = null;
+      saveDraft({ date: '' });
+      document.getElementById('calendar-container').innerHTML = renderCalendar(new Date(), loadDraft());
+      document.querySelectorAll('.time-grid .time-tag').forEach(t => t.classList.remove('active'));
+      selectedTime = null;
+      updateUI();
+    }
+
+    // ===== 从日历选择日期 =====
+    function pickDateFromCal(dateStr) {
+      selectedDate = dateStr;
+      saveDraft({ date: dateStr });
+      // 更新日历高亮
+      document.querySelectorAll('#calendar-container .cal-day').forEach(el => {
+        el.classList.remove('cal-day-active');
+        if (el.dataset.date === dateStr) el.classList.add('cal-day-active');
+      });
+      // 重置已选时间
+      selectedTime = null;
+      document.querySelectorAll('.time-grid .time-tag').forEach(t => t.classList.remove('active'));
+      const pos = document.getElementById('f-position')?.value;
+      if (pos) {
+        refreshBookedSlots(dateStr, pos);
+      } else {
+        bookedSlots = [];
+        refreshTimeGrid();
+      }
+      updateUI();
+    }
+
+    // ===== 岗位变化 =====
+    async function onPositionChange() {
+      const pos = document.getElementById('f-position').value;
+      saveDraft({ position: pos });
+      selectedTime = null;
+      document.querySelectorAll('.time-grid .time-tag').forEach(t => t.classList.remove('active'));
+      if (pos && selectedDate) {
+        await refreshBookedSlots(selectedDate, pos);
+      } else {
+        bookedSlots = [];
+        refreshTimeGrid();
+      }
+      updateUI();
+    }
+
+    // ===== 刷新已预约 =====
+    async function refreshBookedSlots(date, position) {
+      const hint = document.getElementById('taken-hint');
+      const loading = document.getElementById('loading-slots');
+      if (loading) loading.textContent = '检查已预约情况...';
+      await fetchBookedSlots(date, position);
+      if (hint && bookedSlots.length > 0) hint.style.display = 'block';
+      if (hint && bookedSlots.length === 0) hint.style.display = 'none';
+      refreshTimeGrid();
+      if (loading) loading.textContent = '';
+    }
+
+    function refreshTimeGrid() {
+      document.querySelectorAll('.time-grid .time-tag').forEach(el => {
+        const time = el.dataset.time;
+        const taken = isSlotTaken(selectedDate, time);
+        el.classList.toggle('taken', taken);
+        el.classList.toggle('disabled', taken);
+        if (taken && el.classList.contains('active')) {
+          el.classList.remove('active');
+          selectedTime = null;
+        }
+      });
+    }
+
+    // ===== 选择时间 =====
+    function pickTime(el, time) {
+      if (el.classList.contains('disabled') || el.classList.contains('taken')) return;
+      document.querySelectorAll('.time-grid .time-tag').forEach(t => t.classList.remove('active'));
+      el.classList.add('active');
+      selectedTime = time;
+      saveDraft({ time_slot: time });
+      updateUI();
+    }
+
+    // ===== 更新界面 =====
+    function updateUI() {
+      const btn = document.getElementById('submit-btn');
+      const info = document.getElementById('selected-info');
+      if (!btn || !info) return;
+      const name = document.getElementById('f-name')?.value?.trim();
+      const position = document.getElementById('f-position')?.value;
+      if (name && position && selectedDate && selectedTime) {
+        btn.disabled = false;
+        if (isSlotTaken(selectedDate, selectedTime)) {
+          btn.disabled = true;
+          info.innerHTML = '⚠️ 该时间段已被同组应聘者预约，请重新选择';
+        } else {
+          info.innerHTML = '已选：<strong>' + selectedDate + '</strong> <strong>' + selectedTime + '</strong>';
+        }
+      } else {
+        btn.disabled = true;
+        if (!name || !position) {
+          info.textContent = '请填写姓名、应聘岗位并选择日期和时间';
+        } else {
+          info.textContent = '请选择日期和时间';
+        }
+      }
+    }
+
+    // ===== 提交 =====
+    async function submitForm() {
+      const name = document.getElementById('f-name').value.trim();
+      if (!name) { showError('请填写姓名'); return; }
+      const position = document.getElementById('f-position').value;
+      if (!position) { showError('请选择应聘岗位'); return; }
+      if (!selectedDate || !selectedTime) { showError('请选择日期和时间'); return; }
+      if (isSlotTaken(selectedDate, selectedTime)) { showError('该时间段已被同组应聘者预约，请选择其他时间'); return; }
+
+      const btn = document.getElementById('submit-btn');
+      btn.disabled = true;
+      btn.textContent = '提交中...';
+      hideError();
+
+      const fd = new FormData();
+      fd.append('name', name);
+      fd.append('phone', document.getElementById('f-phone').value.trim());
+      fd.append('position', position);
+      fd.append('date', selectedDate);
+      fd.append('time_slot', selectedTime);
+      const fileInput = document.getElementById('resume-input');
+      if (fileInput.files && fileInput.files[0]) {
+        fd.append('resume', fileInput.files[0]);
+      }
+
+      try {
+        const r = await fetch('/api/booking/' + token, { method: 'POST', body: fd });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || '预约失败');
+
+        clearDraft();
+
+        document.getElementById('app').innerHTML = `
+          <div class="done">
+            <div class="done-icon">🎉</div>
+            <h2>预约成功！</h2>
+            <p class="done-info">${position} · ${name}</p>
+            <p class="done-time">面试时间：${data.date} ${data.time_slot}</p>
+            ${data.meeting_link ?
+              `<div class="meeting-info">💻 会议号：${data.meeting_link}</div>` :
+              '<p class="meeting-hint">会议号将在面试前由 HR 告知</p>'}
+          </div>
+        `;
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = '确认预约';
+        showError(e.message);
+      }
+    }
+
+    function showError(msg) { const el = document.getElementById('form-error'); if (el) { el.textContent = msg; el.style.display = 'block'; } }
+    function hideError() { const el = document.getElementById('form-error'); if (el) el.style.display = 'none'; }
+  </script>
+</body>
+</html>
