@@ -86,6 +86,30 @@
       return slots;
     }
     const TIME_SLOTS = generateTimeSlots();
+    const POSITION_GROUPS = {
+      '技术岗': ['决策算法', '感控运控', '视觉感知'],
+      '新媒体运营': ['新媒体运营'],
+      '销售岗': ['销售专员', '销售助理'],
+    };
+    function getGroupFromPosition(position) {
+      for (const [g, positions] of Object.entries(POSITION_GROUPS)) {
+        if (positions.includes(position)) return g;
+      }
+      return null;
+    }
+    function getTimeSlotsForGroup(group) {
+      let startH = 14, startM = 0, endH = 22;
+      if (group === '技术岗') { startH = 14; startM = 30; endH = 18; }
+      const slots = [];
+      for (let h = startH; h < endH; h++) {
+        for (let m = (h === startH ? startM : 0); m < 60; m += 10) {
+          const s = String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');
+          const em = m + 10, eh = h + (em >= 60 ? 1 : 0);
+          slots.push(s+'-'+String(eh).padStart(2,'0')+':'+String(em >= 60 ? 0 : em).padStart(2,'0'));
+        }
+      }
+      return slots;
+    }
     let selectedDate = null;
     let selectedTime = null;
     let positionsData = {};
@@ -235,9 +259,16 @@
       if (draft.date) selectedDate = draft.date;
       const calHtml = renderCalendar(now, draft);
 
-      // 时间
+      // 时间（按岗位分组过滤）
+      const group = draft.position ? getGroupFromPosition(draft.position) : null;
+      const timeSlots = group ? getTimeSlotsForGroup(group) : TIME_SLOTS;
+      // 草稿中的时间若不在当前组有效范围内则清除
+      if (draft.time_slot && !timeSlots.includes(draft.time_slot)) {
+        draft.time_slot = '';
+        saveDraft({ time_slot: '' });
+      }
       let timeHtml = '';
-      TIME_SLOTS.forEach(t => {
+      timeSlots.forEach(t => {
         const isActive = draft.time_slot === t ? ' active' : '';
         timeHtml += `<div class="time-tag${isActive}" data-time="${t}" onclick="pickTime(this,'${t}')">${t}</div>`;
       });
@@ -381,7 +412,19 @@
       const pos = document.getElementById('f-position').value;
       saveDraft({ position: pos });
       selectedTime = null;
-      document.querySelectorAll('.time-grid .time-tag').forEach(t => t.classList.remove('active'));
+      // 重新按分组渲染时间段
+      const group = pos ? getGroupFromPosition(pos) : null;
+      const timeSlots = group ? getTimeSlotsForGroup(group) : TIME_SLOTS;
+      const grid = document.getElementById('time-grid');
+      if (grid) {
+        let html = '';
+        timeSlots.forEach(t => {
+          const taken = selectedDate && isSlotTaken(selectedDate, t);
+          let cls = 'time-tag' + (taken ? ' taken disabled' : '');
+          html += `<div class="${cls}" data-time="${t}" onclick="pickTime(this,'${t}')">${t}</div>`;
+        });
+        grid.innerHTML = html;
+      }
       if (pos && selectedDate) {
         await refreshBookedSlots(selectedDate, pos);
       } else {

@@ -180,10 +180,17 @@ function getGroupFromPosition(position) {
 }
 
 // ===== 工具 =====
-function generateTimeSlots() {
+function getTimeRangeForGroup(group) {
+  // 技术岗面试时间 14:30-18:00，其他组保持 14:00-22:00
+  if (group === '技术岗') return { startHour: 14, startMinute: 30, endHour: 18 };
+  return { startHour: 14, startMinute: 0, endHour: 22 };
+}
+
+function generateTimeSlots(group) {
+  const range = getTimeRangeForGroup(group);
   const slots = [];
-  for (let h = 14; h < 22; h++) {
-    for (let m = 0; m < 60; m += 10) {
+  for (let h = range.startHour; h < range.endHour; h++) {
+    for (let m = (h === range.startHour ? range.startMinute : 0); m < 60; m += 10) {
       const start = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
       const endM = m + 10;
       const end = `${String(h + (endM >= 60 ? 1 : 0)).padStart(2, '0')}:${String(endM >= 60 ? 0 : endM).padStart(2, '0')}`;
@@ -231,8 +238,10 @@ app.get('/api/booked-slots', async (req, res) => {
   res.json(rows.map(b => ({ date: b.date, time_slot: b.time_slot })));
 });
 
-// 时间段
+// 时间段（可按岗位分组过滤）
 app.get('/api/timeslots', (req, res) => {
+  const { group } = req.query;
+  if (group) return res.json(generateTimeSlots(group));
   res.json(TIME_SLOTS);
 });
 
